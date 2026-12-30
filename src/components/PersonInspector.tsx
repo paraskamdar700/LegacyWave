@@ -10,6 +10,8 @@ import {
   Upload,
   Tag,
   GitBranch,
+  ArrowLeft,
+  ArrowRight,
 } from 'lucide-react';
 import {
   createId,
@@ -34,6 +36,8 @@ interface PersonInspectorProps {
   onAddParent: () => void;
   onAddSpouse: () => void;
   onAddChild: () => void;
+  onMoveSibling?: (direction: 'left' | 'right') => void;
+  canMoveSibling?: boolean;
   onHighlightRelationship: (result: RelationshipResult | null) => void;
 }
 
@@ -60,6 +64,8 @@ export function PersonInspector({
   onAddParent,
   onAddSpouse,
   onAddChild,
+  onMoveSibling,
+  canMoveSibling,
   onHighlightRelationship,
 }: PersonInspectorProps) {
   const [newTag, setNewTag] = useState('');
@@ -182,6 +188,31 @@ export function PersonInspector({
           + Child
         </button>
       </div>
+
+      {/* Explicit Left/Right Position Reordering (especially handy for couples) */}
+      {canMoveSibling && onMoveSibling && (
+        <div className="flex items-center justify-between gap-2 border-b border-[#E5DDD1] bg-[#FBF9F4] px-5 py-2">
+          <span className="text-[11px] font-medium text-[#78716C]">Position in siblings</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onMoveSibling('left')}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#DDD3C4] bg-white px-2.5 py-1 text-[11px] font-medium text-[#44403C] transition hover:border-[#8C6A4A] hover:text-[#1C1917]"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              Left
+            </button>
+            <button
+              type="button"
+              onClick={() => onMoveSibling('right')}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#DDD3C4] bg-white px-2.5 py-1 text-[11px] font-medium text-[#44403C] transition hover:border-[#8C6A4A] hover:text-[#1C1917]"
+            >
+              Right
+              <ArrowRight className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Scrollable Form */}
       <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">

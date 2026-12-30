@@ -5,8 +5,12 @@ import {
   Background,
   Controls,
   MiniMap,
+  applyNodeChanges,
   useReactFlow,
+  type Node,
+  type NodeChange,
   type NodeMouseHandler,
+  type OnNodeDrag,
 } from '@xyflow/react';
 import {
   Search,
@@ -19,6 +23,8 @@ import {
   Sparkles,
   Menu,
   Maximize2,
+  Undo2,
+  Redo2,
 } from 'lucide-react';
 import { getDisplayName, type AppView, type FamilyTreeData, type Person } from './types/family';
 import { loadTreeFromDb, saveTreeToDb } from './storage/db';
@@ -32,6 +38,9 @@ import {
   deletePersonFromTree,
   getAllCustomTags,
   getLineageIds,
+  getSiblingGroupIds,
+  movePersonInSiblings,
+  reorderSiblingGroup,
   updatePersonInTree,
   updateUnionInTree,
 } from './utils/treeOps';
@@ -40,6 +49,7 @@ import { exportToGedcom, parseGedcom } from './utils/gedcom';
 import { PersonNode } from './components/PersonNode';
 import { UnionNode } from './components/UnionNode';
 import { GenerationNode } from './components/GenerationNode';
+import { LineageEdge } from './components/LineageEdge';
 import { PersonInspector } from './components/PersonInspector';
 import { TimelineView } from './components/TimelineView';
 import { RelationshipView } from './components/RelationshipView';
@@ -50,6 +60,10 @@ const nodeTypes = {
   person: PersonNode,
   union: UnionNode,
   generation: GenerationNode,
+};
+
+const edgeTypes = {
+  lineage: LineageEdge,
 };
 
 function FamilyTreeStudio() {
@@ -64,9 +78,86 @@ function FamilyTreeStudio() {
   const [relationshipBanner, setRelationshipBanner] = useState<RelationshipResult | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [past, setPast] = useState<FamilyTreeData[]>([]);
+  const [future, setFuture] = useState<FamilyTreeData[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastHistoryPushRef = useRef<number>(0);
   const { setCenter, fitView } = useReactFlow();
+
+  // Commit a tree change with undo/redo history (coalesces rapid typing within 600ms)
+  const commitTree = useCallback(
+    (
+      updater: FamilyTreeData | ((prev: FamilyTreeData) => FamilyTreeData),
+      options?: { coalesce?: boolean }
+    ) => {
+      setTree((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (next === prev) return prev;
+        const now = Date.now();
+        const shouldPush = !options?.coalesce || now - lastHistoryPushRef.current > 600;
+        if (shouldPush) {
+          lastHistoryPushRef.current = now;
+          setPast((p) => [...p.slice(-49), prev]);
+          setFuture([]);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleUndo = useCallback(() => {
+    setPast((prevPast) => {
+      if (prevPast.length === 0) return prevPast;
+      const previous = prevPast[prevPast.length - 1];
+      setTree((current) => {
+        setFuture((f) => [current, ...f.slice(0, 49)]);
+        return previous;
+      });
+      setSelectedPersonId((id) => (id && previous.people[id] ? id : null));
+      showToast('Undid last action');
+      return prevPast.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setFuture((prevFuture) => {
+      if (prevFuture.length === 0) return prevFuture;
+      const next = prevFuture[0];
+      setTree((current) => {
+        setPast((p) => [...p.slice(-49), current]);
+        return next;
+      });
+      setSelectedPersonId((id) => (id && next.people[id] ? id : null));
+      showToast('Redid action');
+      return prevFuture.slice(1);
+    });
+  }, []);
+
+  // Global keyboard shortcuts: Ctrl/Cmd+Z (Undo), Ctrl+Y / Ctrl+Shift+Z (Redo)
+  useEffect(() => {
+    if (page !== 'studio') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [page, handleUndo, handleRedo]);
 
   // Load from IndexedDB on mount
   useEffect(() => {
@@ -147,7 +238,7 @@ function FamilyTreeStudio() {
     return null;
   }, [relationshipBanner, activeTag, selectedPersonId, tree]);
 
-  const { nodes, edges } = useMemo(
+  const { nodes: layoutNodes, edges } = useMemo(
     () =>
       buildTreeGraph(tree, {
         selectedPersonId,
@@ -156,6 +247,18 @@ function FamilyTreeStudio() {
     [tree, selectedPersonId, highlightedIds]
   );
 
+  // Local node state enables butter-smooth 60fps mouse/touch dragging while
+  // still snapping back into exact hierarchy alignment on drop.
+  const [liveNodes, setLiveNodes] = useState<Node[]>(layoutNodes);
+
+  useEffect(() => {
+    setLiveNodes(layoutNodes);
+  }, [layoutNodes]);
+
+  const handleNodesChange = useCallback((changes: NodeChange[]) => {
+    setLiveNodes((prev) => applyNodeChanges(changes, prev));
+  }, []);
+
   const focusPersonOnCanvas = useCallback(
     (personId: string) => {
       setView('tree');
@@ -163,16 +266,16 @@ function FamilyTreeStudio() {
       setRelationshipBanner(null);
       setMobileMenuOpen(false);
       setTimeout(() => {
-        const node = nodes.find((n) => n.id === personId);
+        const node = layoutNodes.find((n) => n.id === personId);
         if (node) {
-          setCenter(node.position.x + 136, node.position.y + 56, {
+          setCenter(node.position.x + 148, node.position.y + 82, {
             zoom: 1,
             duration: 450,
           });
         }
       }, 60);
     },
-    [nodes, setCenter]
+    [layoutNodes, setCenter]
   );
 
   const handleNodeClick: NodeMouseHandler = useCallback((_, node) => {
@@ -182,27 +285,134 @@ function FamilyTreeStudio() {
     }
   }, []);
 
+  // Hierarchy-locked drag & drop: users can drag any profile (including a spouse)
+  // via mouse or touch to reorder their sibling group or generation row left/right.
+  // Vertical hierarchy and union alignment stay cleanly snapped into place on drop.
+  const handleNodeDragStop: OnNodeDrag = useCallback(
+    (_, draggedNode) => {
+      if (draggedNode.type !== 'person') return;
+
+      // 1. Try reordering the dragged person's own sibling group
+      let groupIds = getSiblingGroupIds(tree, draggedNode.id);
+
+      // 2. If dragged person is married-in (no parents/siblings), try their spouse's sibling group
+      if (groupIds.length <= 1) {
+        for (const u of Object.values(tree.unions)) {
+          const spouseId =
+            u.partner1Id === draggedNode.id
+              ? u.partner2Id
+              : u.partner2Id === draggedNode.id
+                ? u.partner1Id
+                : undefined;
+          if (spouseId) {
+            const spouseSiblings = getSiblingGroupIds(tree, spouseId);
+            if (spouseSiblings.length > 1) {
+              groupIds = spouseSiblings;
+              break;
+            }
+          }
+        }
+      }
+
+      // 3. Fallback: allow reordering among root-level people on the exact same generation row
+      if (groupIds.length <= 1) {
+        const draggedLayoutNode = layoutNodes.find((n) => n.id === draggedNode.id);
+        if (draggedLayoutNode) {
+          const sameRowIds = layoutNodes
+            .filter(
+              (n) =>
+                n.type === 'person' &&
+                Math.abs(n.position.y - draggedLayoutNode.position.y) < 10
+            )
+            .map((n) => n.id);
+          if (sameRowIds.length > 1) {
+            groupIds = sameRowIds;
+          }
+        }
+      }
+
+      if (groupIds.length <= 1) {
+        setLiveNodes(layoutNodes);
+        return;
+      }
+
+      // Use draggedNode.position.x for both the dragged person AND their spouse's group lookup
+      const ordered = groupIds
+        .map((id) => {
+          if (id === draggedNode.id) return { id, x: draggedNode.position.x };
+          // If the dragged node is this sibling's spouse, use the dragged node's drop X!
+          const isSpouseOfDragged = Object.values(tree.unions).some(
+            (u) =>
+              (u.partner1Id === id && u.partner2Id === draggedNode.id) ||
+              (u.partner2Id === id && u.partner1Id === draggedNode.id)
+          );
+          if (isSpouseOfDragged) return { id, x: draggedNode.position.x };
+          const n = liveNodes.find((node) => node.id === id);
+          return { id, x: n ? n.position.x : 0 };
+        })
+        .sort((a, b) => a.x - b.x)
+        .map((item) => item.id);
+
+      commitTree((prev) => reorderSiblingGroup(prev, ordered));
+      showToast('Reordered within generation hierarchy');
+    },
+    [tree, liveNodes, layoutNodes, commitTree, showToast]
+  );
+
   const selectedPerson = selectedPersonId ? tree.people[selectedPersonId] ?? null : null;
 
   const handleUpdatePerson = (patch: Partial<Person>) => {
     if (!selectedPersonId) return;
-    setTree((prev) => updatePersonInTree(prev, selectedPersonId, patch));
+    commitTree((prev) => updatePersonInTree(prev, selectedPersonId, patch), { coalesce: true });
   };
 
   const handleUpdateUnion = (unionId: string, patch: Partial<FamilyTreeData['unions'][string]>) => {
-    setTree((prev) => updateUnionInTree(prev, unionId, patch));
+    commitTree((prev) => updateUnionInTree(prev, unionId, patch), { coalesce: true });
   };
+
+  const handleMoveSelectedSibling = (direction: 'left' | 'right') => {
+    if (!selectedPersonId) return;
+    let targetId = selectedPersonId;
+    if (getSiblingGroupIds(tree, targetId).length <= 1) {
+      for (const u of Object.values(tree.unions)) {
+        const sid =
+          u.partner1Id === selectedPersonId
+            ? u.partner2Id
+            : u.partner2Id === selectedPersonId
+              ? u.partner1Id
+              : undefined;
+        if (sid && getSiblingGroupIds(tree, sid).length > 1) {
+          targetId = sid;
+          break;
+        }
+      }
+    }
+    commitTree((prev) => movePersonInSiblings(prev, targetId, direction));
+  };
+
+  const canMoveSelectedSibling = selectedPersonId
+    ? getSiblingGroupIds(tree, selectedPersonId).length > 1 ||
+      Object.values(tree.unions).some((u) => {
+        const sid =
+          u.partner1Id === selectedPersonId
+            ? u.partner2Id
+            : u.partner2Id === selectedPersonId
+              ? u.partner1Id
+              : undefined;
+        return Boolean(sid && getSiblingGroupIds(tree, sid).length > 1);
+      })
+    : false;
 
   const handleDeletePerson = () => {
     if (!selectedPersonId) return;
-    setTree((prev) => deletePersonFromTree(prev, selectedPersonId));
+    commitTree((prev) => deletePersonFromTree(prev, selectedPersonId));
     setSelectedPersonId(null);
     showToast('Member removed from tree');
   };
 
   const handleAddStandalone = () => {
     const res = addStandalonePerson(tree, { firstName: 'New', lastName: 'Member' });
-    setTree(res.tree);
+    commitTree(res.tree);
     setSelectedPersonId(res.personId);
     setView('tree');
     setMobileMenuOpen(false);
@@ -211,21 +421,21 @@ function FamilyTreeStudio() {
   const handleAddParent = () => {
     if (!selectedPersonId) return;
     const res = addParentToPerson(tree, selectedPersonId);
-    setTree(res.tree);
+    commitTree(res.tree);
     setSelectedPersonId(res.personId);
   };
 
   const handleAddSpouse = () => {
     if (!selectedPersonId) return;
     const res = addSpouseToPerson(tree, selectedPersonId);
-    setTree(res.tree);
+    commitTree(res.tree);
     setSelectedPersonId(res.personId);
   };
 
   const handleAddChild = () => {
     if (!selectedPersonId) return;
     const res = addChildToPerson(tree, selectedPersonId);
-    setTree(res.tree);
+    commitTree(res.tree);
     setSelectedPersonId(res.personId);
   };
 
@@ -256,7 +466,7 @@ function FamilyTreeStudio() {
       } else {
         imported = parseTreeFromJson(text);
       }
-      setTree(imported);
+      commitTree(imported);
       setSelectedPersonId(null);
       setRelationshipBanner(null);
       setActiveTag('');
@@ -273,7 +483,7 @@ function FamilyTreeStudio() {
 
   const handleLoadSample = () => {
     const sample = createSampleTree();
-    setTree(sample);
+    commitTree(sample);
     setSelectedPersonId(null);
     setRelationshipBanner(null);
     setActiveTag('');
@@ -285,7 +495,7 @@ function FamilyTreeStudio() {
   };
 
   const handleClearTree = () => {
-    setTree(createEmptyTree());
+    commitTree(createEmptyTree());
     setSelectedPersonId(null);
     setRelationshipBanner(null);
     setActiveTag('');
@@ -371,8 +581,29 @@ function FamilyTreeStudio() {
             ))}
           </nav>
 
-          {/* Right: Desktop Actions (Import, Export JSON, GEDCOM, + Add member) */}
-          <div className="hidden items-center gap-2 lg:flex">
+          {/* Right: Desktop Actions (Undo/Redo, Import, Export JSON, GEDCOM, + Add member) */}
+          <div className="hidden items-center gap-1.5 lg:flex">
+            <div className="mr-1 flex items-center rounded-lg border border-[#DDD3C4] bg-white p-0.5">
+              <button
+                onClick={handleUndo}
+                disabled={past.length === 0}
+                title="Undo (Ctrl+Z)"
+                aria-label="Undo"
+                className="rounded-md p-1.5 text-[#44403C] transition hover:bg-[#F7F3EC] hover:text-[#1C1917] disabled:cursor-not-allowed disabled:opacity-30"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={handleRedo}
+                disabled={future.length === 0}
+                title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
+                aria-label="Redo"
+                className="rounded-md p-1.5 text-[#44403C] transition hover:bg-[#F7F3EC] hover:text-[#1C1917] disabled:cursor-not-allowed disabled:opacity-30"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
             <button
               onClick={() => fileInputRef.current?.click()}
               title="Import .json backup or .ged (GEDCOM)"
@@ -415,6 +646,22 @@ function FamilyTreeStudio() {
 
           {/* Right: Mobile Controls */}
           <div className="flex items-center gap-1.5 lg:hidden">
+            <button
+              onClick={handleUndo}
+              disabled={past.length === 0}
+              aria-label="Undo"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DDD3C4] bg-white text-[#44403C] disabled:opacity-30"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={handleRedo}
+              disabled={future.length === 0}
+              aria-label="Redo"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DDD3C4] bg-white text-[#44403C] disabled:opacity-30"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
             <button
               onClick={handleAddStandalone}
               aria-label="Add member"
@@ -474,10 +721,16 @@ function FamilyTreeStudio() {
         {view === 'tree' && (
           <div className="relative flex-1 bg-[#F7F3EC]">
             <ReactFlow
-              nodes={nodes}
+              nodes={liveNodes}
               edges={edges}
               nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              nodesDraggable
+              nodeDragThreshold={2}
+              selectNodesOnDrag={false}
+              onNodesChange={handleNodesChange}
               onNodeClick={handleNodeClick}
+              onNodeDragStop={handleNodeDragStop}
               onPaneClick={() => {
                 setSelectedPersonId(null);
                 setRelationshipBanner(null);
@@ -735,6 +988,8 @@ function FamilyTreeStudio() {
             onAddParent={handleAddParent}
             onAddSpouse={handleAddSpouse}
             onAddChild={handleAddChild}
+            onMoveSibling={handleMoveSelectedSibling}
+            canMoveSibling={canMoveSelectedSibling}
             onHighlightRelationship={(res) => setRelationshipBanner(res)}
           />
         )}

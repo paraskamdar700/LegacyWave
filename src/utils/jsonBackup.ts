@@ -49,6 +49,7 @@ export function parseTreeFromJson(raw: string): FamilyTreeData {
       customTags: Array.isArray(p.customTags) ? p.customTags.filter((t): t is string => typeof t === 'string') : [],
       photos: Array.isArray(p.photos) ? p.photos : [],
       notes: p.notes,
+      sortOrder: typeof p.sortOrder === 'number' ? p.sortOrder : undefined,
     };
   }
 

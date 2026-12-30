@@ -54,7 +54,7 @@ export const PersonNode = memo(function PersonNode({ data }: NodeProps) {
 
   return (
     <div
-      className={`group relative flex h-[164px] w-[296px] flex-col justify-between rounded-xl border p-4 transition-all ${cardTheme} ${
+      className={`group relative flex h-[164px] w-[296px] cursor-grab flex-col justify-between rounded-xl border p-4 transition-all active:cursor-grabbing ${cardTheme} ${
         isDimmed ? 'opacity-30' : 'opacity-100'
       }`}
     >

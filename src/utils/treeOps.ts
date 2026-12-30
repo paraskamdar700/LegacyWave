@@ -59,6 +59,31 @@ export function addSpouseToPerson(
     notes: partial.notes,
   };
 
+  // If this person already has a single-parent union (e.g. created via "+ Parent" or "+ Child"),
+  // attach the new spouse to that union so children belong to the couple cleanly.
+  const existingSingleUnion = Object.values(tree.unions).find(
+    (u) => u.partner1Id === personId && !u.partner2Id
+  );
+
+  if (existingSingleUnion) {
+    return {
+      personId: spouseId,
+      unionId: existingSingleUnion.id,
+      tree: {
+        ...tree,
+        people: { ...tree.people, [spouseId]: spouse },
+        unions: {
+          ...tree.unions,
+          [existingSingleUnion.id]: {
+            ...existingSingleUnion,
+            partner2Id: spouseId,
+            status,
+          },
+        },
+      },
+    };
+  }
+
   const union: Union = {
     id: unionId,
     partner1Id: personId,
@@ -228,6 +253,68 @@ export function updateUnionInTree(
       [unionId]: { ...existing, ...patch, id: unionId },
     },
   };
+}
+
+export function reorderSiblingGroup(
+  tree: FamilyTreeData,
+  orderedPersonIds: string[]
+): FamilyTreeData {
+  const nextPeople = { ...tree.people };
+  orderedPersonIds.forEach((id, index) => {
+    const p = nextPeople[id];
+    if (!p) return;
+    nextPeople[id] = { ...p, sortOrder: index };
+    // Sync the same sortOrder onto any spouse(s) so couple units never keep a stale order
+    for (const u of Object.values(tree.unions)) {
+      const spouseId =
+        u.partner1Id === id ? u.partner2Id : u.partner2Id === id ? u.partner1Id : undefined;
+      if (spouseId && nextPeople[spouseId]) {
+        // Only copy if the spouse doesn't belong to a different parent union themselves
+        const spouseHasOwnParents = Object.values(tree.unions).some((pu) =>
+          pu.childIds.includes(spouseId)
+        );
+        if (!spouseHasOwnParents) {
+          nextPeople[spouseId] = { ...nextPeople[spouseId], sortOrder: index };
+        }
+      }
+    }
+  });
+  return {
+    ...tree,
+    people: nextPeople,
+  };
+}
+
+export function movePersonInSiblings(
+  tree: FamilyTreeData,
+  personId: string,
+  direction: 'left' | 'right'
+): FamilyTreeData {
+  const siblings = getSiblingGroupIds(tree, personId);
+  if (siblings.length <= 1) return tree;
+
+  // Sort current siblings by their existing sortOrder (falling back to original childIds order)
+  const ordered = [...siblings].sort((a, b) => {
+    const oa = tree.people[a]?.sortOrder ?? siblings.indexOf(a);
+    const ob = tree.people[b]?.sortOrder ?? siblings.indexOf(b);
+    return oa - ob;
+  });
+
+  const idx = ordered.indexOf(personId);
+  if (idx === -1) return tree;
+  const swapIdx = direction === 'left' ? idx - 1 : idx + 1;
+  if (swapIdx < 0 || swapIdx >= ordered.length) return tree;
+
+  [ordered[idx], ordered[swapIdx]] = [ordered[swapIdx], ordered[idx]];
+  return reorderSiblingGroup(tree, ordered);
+}
+
+export function getSiblingGroupIds(tree: FamilyTreeData, personId: string): string[] {
+  const parentUnion = Object.values(tree.unions).find((u) => u.childIds.includes(personId));
+  if (parentUnion) {
+    return parentUnion.childIds.filter((cid) => Boolean(tree.people[cid]));
+  }
+  return [personId];
 }
 
 export function deletePersonFromTree(tree: FamilyTreeData, personId: string): FamilyTreeData {

@@ -33,6 +33,12 @@ export const UnionNode = memo(function UnionNode({ data }: NodeProps) {
         </span>
       )}
       <Handle
+        id="top"
+        type="target"
+        position={Position.Top}
+        className="!h-1 !w-1 !border-0 !bg-transparent"
+      />
+      <Handle
         id="left"
         type="target"
         position={Position.Left}

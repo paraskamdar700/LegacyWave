@@ -24,6 +24,7 @@ export interface Person {
   customTags: string[];
   photos: PhotoItem[];
   notes?: string;
+  sortOrder?: number;
 }
 
 export type UnionStatus = 'married' | 'partner' | 'divorced' | 'separated';
