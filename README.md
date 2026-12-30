@@ -101,5 +101,4 @@ npm run build
 
 **Paras Kamdar**
 - Email: [kamdarparas90@gmail.com](mailto:kamdarparas90@gmail.com)
-- GitHub: [github.com/paraskamdar700](https://github.com/paraskamdar700)
 - LinkedIn: [linkedin.com/in/paras-kamdar](https://www.linkedin.com/in/paras-kamdar/)
